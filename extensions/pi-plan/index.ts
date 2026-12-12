@@ -18,6 +18,7 @@ import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import { checklistPreview, checklistView } from "./src/checklist.js";
 import { checkCommand } from "./src/safety.js";
 import { extractPlanSteps } from "./src/planner.js";
 import {
@@ -55,13 +56,7 @@ export default function piPlanExtension(pi: ExtensionAPI): void {
         "pi-plan",
         ctx.ui.theme.fg("accent", `📋 ${completed}/${total}`)
       );
-      const lines = steps.map((item) =>
-        item.completed
-          ? ctx.ui.theme.fg("success", "☑ ") +
-            ctx.ui.theme.fg("muted", ctx.ui.theme.strikethrough(item.text))
-          : `${ctx.ui.theme.fg("muted", "☐ ")}${item.text.slice(0, 100)}${item.text.length > 100 ? "…" : ""}`
-      );
-      ctx.ui.setWidget("pi-plan-todos", lines);
+      ctx.ui.setWidget("pi-plan-todos", (tui, theme) => checklistPreview(tui, theme, steps));
     } else if (planMode === "plan") {
       ctx.ui.setStatus("pi-plan", ctx.ui.theme.fg("warning", "⏸ plan"));
       ctx.ui.setWidget("pi-plan-todos", undefined);
@@ -112,10 +107,13 @@ export default function piPlanExtension(pi: ExtensionAPI): void {
         ctx.ui.notify("No active plan. Use /plan to start.", "info");
         return;
       }
-      const list = steps
-        .map((s) => `${s.completed ? "✓" : "○"} ${s.text}`)
-        .join("\n");
-      ctx.ui.notify(`Plan (${planMode}):\n${list}`, "info");
+      if (ctx.mode === "tui") {
+        const snapshot = steps.map(step => ({ ...step }));
+        await ctx.ui.custom<void>((tui, theme, _keys, close) => checklistView(tui, theme, planMode, snapshot, close));
+      } else {
+        const list = steps.map((s) => `${s.completed ? "✓" : "○"} ${s.text}`).join("\n");
+        ctx.ui.notify(`Plan (${planMode}):\n${list}`, "info");
+      }
     },
   });
 
@@ -329,20 +327,9 @@ After completing a step, include a [DONE:n] tag in your response.`,
       }
     }
 
-    // Show plan and prompt for next action
-    if (steps.length > 0) {
-      const list = steps.map((s) => `${s.step}. ☐ ${s.text}`).join("\n");
-      pi.sendMessage(
-        {
-          customType: "pi-plan-todo-list",
-          content: `**Plan Steps (${steps.length}):**\n\n${list}`,
-          display: true,
-        },
-        { triggerTurn: false }
-      );
-    }
-
-    const choice = await ctx.ui.select("Plan mode — what next?", [
+    // The assistant's plan is already in the transcript; don't print another checklist.
+    const title = steps.length > 0 ? `Plan mode — ${steps.length} steps · what next?` : "Plan mode — what next?";
+    const choice = await ctx.ui.select(title, [
       steps.length > 0 ? "Execute the plan" : "Execute the plan (no steps detected)",
       "Stay in plan mode",
       "Refine the plan",
@@ -361,7 +348,7 @@ After completing a step, include a [DONE:n] tag in your response.`,
           ? `Execute the plan in order:\n${steps.map((s) => `${s.step}. ${s.text}`).join("\n")}\nStart with step 1. After verifying each step, post its exact [DONE:n] marker. If blocked, explain why and stop.`
           : "Execute the plan you just created.";
       pi.sendMessage(
-        { customType: "pi-plan-execute", content: execMsg, display: true },
+        { customType: "pi-plan-execute", content: execMsg, display: false },
         { triggerTurn: true, deliverAs: "followUp" }
       );
     } else if (choice === "Refine the plan") {

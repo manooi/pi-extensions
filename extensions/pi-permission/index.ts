@@ -391,7 +391,8 @@ function splitBashUnits(command: string): string[] {
     }
     if (inD) {
       cur += c;
-      if (c === '"') inD = false;
+      if (c === "\\" && /["\\$`\n]/.test(command[i + 1] ?? "")) cur += command[++i];
+      else if (c === '"') inD = false;
       continue;
     }
     if (c === "'") {
@@ -506,21 +507,35 @@ function evaluatePath(raw: string, direction: Direction, cwd: string): Decision 
   return undefined;
 }
 
-function resolveBashRule(unit: string): Policy {
+function isRedundantCd(unit: string, cwd: string): boolean {
+  // Only accept a literal `.` or the exact working directory, not expansions,
+  // options, redirects, or a directory change that could affect later checks.
+  const match = /^cd[ \t]+(?:'([^']*)'|"([^"\\$`!]*)"|([\w./-]+))$/.exec(unit);
+  if (!match) return false;
+  const target = match[1] ?? match[2] ?? match[3];
+  return target === "." || target === cwd;
+}
+
+function resolveBashRule(unit: string, cwd: string): Policy {
   let result: Policy | undefined;
+  let matchedSpecificRule = false;
   for (const [pattern, policy] of Object.entries(cfg!.bash)) {
-    if (commandGlobToRegex(pattern).test(unit)) result = policy;
+    if (commandGlobToRegex(pattern).test(unit)) {
+      result = policy;
+      if (pattern !== "*") matchedSpecificRule = true;
+    }
   }
+  if (!matchedSpecificRule && result === "ask" && isRedundantCd(unit, cwd)) return "allow";
   return result ?? cfg!.defaultPolicy;
 }
 
-function evaluateBash(command: string, cwd: string): Decision[] {
+function evaluateBash(command: string, cwd: string, units: string[]): Decision[] {
   const out: Decision[] = [];
-  const units = splitBashUnits(command);
   out.push(...checkDeletion(command, cwd, units, target => evaluatePath(target, "write", cwd)?.policy === "deny"));
   const wholeDangerous = isDangerous(command, dangerousRes!);
+  const direction = hasWriteIndicator(command) || units.some(hasWriteIndicator) ? "write" : "read";
   for (const u of units) {
-    const rule = resolveBashRule(u);
+    const rule = resolveBashRule(u, cwd);
     const danger = wholeDangerous || isDangerous(u, dangerousRes!);
     let policy = rule;
     let source = "bash";
@@ -531,11 +546,12 @@ function evaluateBash(command: string, cwd: string): Decision[] {
       detail = `"${u}" matched a dangerous pattern`;
     }
     out.push({ policy, source, detail, key: `bash:${u}` });
-  }
-  // Cross-cutting path deny/allow for path-looking tokens in the command.
-  for (const p of extractBashPaths(command)) {
-    const d = evaluatePath(p, hasWriteIndicator(command) ? "write" : "read", cwd);
-    if (d) out.push(d);
+    // Check paths before separators can become part of a path token. Keep
+    // write detection command-wide for constructs like write-producing pipes.
+    for (const p of extractBashPaths(u)) {
+      const d = evaluatePath(p, direction, cwd);
+      if (d) out.push(d);
+    }
   }
   return out;
 }
@@ -583,6 +599,27 @@ function mostRestrictive(decisions: Decision[], fallback: Policy): Decision {
 
 function lookupApproval(key: string): Policy | undefined {
   return sessionApprovals.get(key) ?? persistentApprovals.get(key);
+}
+
+function decideRequest(decisions: Decision[], compoundKey?: string): Decision {
+  const winner = mostRestrictive(decisions, cfg!.defaultPolicy);
+  if (winner.policy === "deny") return winner;
+
+  // A saved denial on any unit or path still blocks the entire chain.
+  const savedDeny = decisions.find(decision => lookupApproval(decision.key) === "deny");
+  if (savedDeny) return { ...savedDeny, policy: "deny" };
+
+  // A reusable approval for a compound request covers that exact command in
+  // this directory, never just the first asking unit or the whole Bash tool.
+  if (compoundKey) {
+    if (lookupApproval(compoundKey) === "deny") return { ...winner, policy: "deny", key: compoundKey };
+    if (!winner.requireConfirmation) return { ...winner, key: compoundKey };
+  }
+  return winner;
+}
+
+function bashChainKey(command: string, cwd: string, units: string[]): string | undefined {
+  return units.length > 1 ? `bash-chain:${JSON.stringify([cwd, command])}` : undefined;
 }
 
 function isYolo(): boolean {
@@ -661,12 +698,15 @@ export default function (pi: ExtensionAPI) {
         const d = evaluatePath(p.value, p.direction, cwd);
         if (d) decisions.push(d);
       }
+      let compoundKey: string | undefined;
       if (toolName === "bash") {
         const command = String(input.command ?? input.cmd ?? "");
-        for (const d of evaluateBash(command, cwd)) decisions.push(d);
+        const units = splitBashUnits(command);
+        decisions.push(...evaluateBash(command, cwd, units));
+        compoundKey = bashChainKey(command, cwd, units);
       }
 
-      const winner = mostRestrictive(decisions, cfg!.defaultPolicy);
+      const winner = decideRequest(decisions, compoundKey);
       const title = buildTitle(toolName, winner, input);
       const res = await authorize(ctx, {
         policy: winner.policy,
@@ -688,14 +728,15 @@ export default function (pi: ExtensionAPI) {
       ensureConfig();
       const command = String(event.command ?? "");
       const cwd: string = ctx.cwd ?? process.cwd();
-      const decisions = evaluateBash(command, cwd);
+      const units = splitBashUnits(command);
+      const decisions = evaluateBash(command, cwd, units);
       decisions.unshift({
         policy: cfg!.tools.bash ?? cfg!.defaultPolicy,
         source: "tool",
         detail: `tool "bash"`,
         key: `tool:bash`,
       });
-      const winner = mostRestrictive(decisions, cfg!.defaultPolicy);
+      const winner = decideRequest(decisions, bashChainKey(command, cwd, units));
       const res = await authorize(ctx, {
         policy: winner.policy,
         key: winner.key,

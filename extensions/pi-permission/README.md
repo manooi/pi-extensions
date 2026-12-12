@@ -104,6 +104,8 @@ flowchart TD
 | **path** | Is this file path touchable? | cross-cutting: applies to *all* tools *and* bash; matched against the path as written **and** its symlink-resolved form |
 | **external-directory** | May it reach outside `cwd`? | direction-aware: `externalDirectory` (writes) vs `externalDirectoryRead` (reads) |
 
+A simple `&&` or `;` chain does not by itself require approval. For example, `pwd; git status` runs without a prompt under the default rules. A literal `cd .` or `cd` to Pi's current working directory also proceeds without a prompt unless a more specific rule says otherwise. Unknown commands still prompt. These rules do not override the separate read-only plan-mode guard.
+
 ### Why "most-restrictive-wins"
 
 It is a security property. A broad `"*": "allow"` on tools cannot loosen a `pathDeny` on `~/.ssh/**`; a `bash: {"git *": "allow"}` cannot loosen an `externalDirectory: "deny"`. Every layer can only make the final verdict stricter.
@@ -148,10 +150,11 @@ Approvals are keyed by a **signature**:
 |---|---|---|
 | tool | `tool:<name>` | `tool:edit` |
 | bash | `bash:<unit>` | `bash:git push origin main --force` |
+| compound bash | `bash-chain:<[cwd, command]>` | `bash-chain:["/project","pwd; npm test"]` |
 | path | `path:<canonical-path>` | `path:/home/wit/.ssh/id_rsa` |
 | external | `external:<canonical-path>` | `external:/etc/hosts` |
 
-**"Allow this session"** lives in memory (cleared on reload). **"Always allow/deny"** persists to `decisions.json`. A saved **deny** always wins; a saved **allow** upgrades `ask` → `allow` but can never override a hard config `deny`.
+**"Allow this session"** lives in memory (cleared on reload). **"Always allow/deny"** persists to `decisions.json`. Compound Bash approvals apply only to the exact chain and working directory; a saved denial for an individual unit still blocks the chain. A saved **allow** can never override a hard config `deny` or a one-time deletion confirmation.
 
 ---
 

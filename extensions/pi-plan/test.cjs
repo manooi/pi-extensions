@@ -1,6 +1,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const jiti = require('/Users/manooi/.nvm/versions/node/v22.22.0/lib/node_modules/@earendil-works/pi-coding-agent/node_modules/jiti')(__filename);
+const jiti = require('jiti')(__filename);
+const { visibleWidth } = jiti('@earendil-works/pi-tui');
+const { checklistPreview, checklistView } = jiti('./src/checklist.ts');
 const extension = jiti('./index.ts').default;
 const { extractPlanSteps } = jiti('./src/planner.ts');
 const { checkCommand } = jiti('./src/safety.ts');
@@ -53,6 +55,39 @@ async function start(h) {
 
 const settle = (h, lastText = '') => h.handlers.agent_before_settle({ outcome: 'completed', context: { canContinue: false, contextMessages: [{ role: 'assistant', content: [{ type: 'text', text: lastText }] }] } }, h.ctx);
 const done = (h, text) => h.handlers.turn_end({ message: { role: 'assistant', content: [{ type: 'text', text }] } }, h.ctx);
+
+test('clips the progress widget by height and terminal columns', () => {
+  const h = harness();
+  const tui = { terminal: { rows: 20 } };
+  const steps = Array.from({ length: 30 }, (_, i) => ({ step: i + 1, text: '界'.repeat(40), completed: i < 10 }));
+  const widget = checklistPreview(tui, h.ctx.ui.theme, steps);
+  const lines = widget.render(28);
+  assert.equal(lines.length, 4);
+  assert.ok(lines.every(line => visibleWidth(line) <= 28));
+  assert.match(lines[0], /☐ 11\./);
+  assert.match(lines.at(-1), /\+27 more · \/plan:status/);
+  tui.terminal.rows = 5;
+  assert.equal(widget.render(28).length, 1);
+});
+
+test('scrolls the full checklist and clamps after resize', () => {
+  const h = harness();
+  let renders = 0;
+  let closed = false;
+  const tui = { terminal: { rows: 10 }, requestRender: () => renders++ };
+  const steps = Array.from({ length: 8 }, (_, i) => ({ step: i + 1, text: `Step ${i + 1}`, completed: i === 0 }));
+  const view = checklistView(tui, h.ctx.ui.theme, 'execute', steps, () => { closed = true; });
+  assert.match(view.render(40)[1], /☑ 1\. Step 1/);
+  view.handleInput('\x1b[6~'); // Page Down
+  assert.equal(renders, 1);
+  assert.match(view.render(40)[1], /☐ 4\. Step 4/);
+  view.handleInput('\x1b[F'); // End
+  assert.match(view.render(40).at(-2), /Step 8/);
+  tui.terminal.rows = 30;
+  assert.match(view.render(40)[1], /Step 1/);
+  view.handleInput('\x1b');
+  assert.equal(closed, true);
+});
 
 test('preserves complete plan steps without truncation', () => {
   const step = 'Implement a detailed change including regression coverage and full verification for the affected subsystem.';
