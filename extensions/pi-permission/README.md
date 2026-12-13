@@ -180,6 +180,8 @@ Auto-approves ordinary `ask` decisions so the agent runs unattended — while **
 
 When on, the footer shows `🔐 yolo`. `.env`, `~/.ssh`, and other `deny` rules **still block**.
 
+**Background subagents:** A new local native `pi-subagents` runner launched from this session copies your explicit `/yolo on` or `/yolo off` at launch, as long as the worker loads `pi-permission`. No workspace list is needed for YOLO. Later toggles only affect new runners; an already-running worker or chain keeps its snapshot. This does not apply to foreground launches or external runners. Without a session toggle, the worker uses `yoloMode` from the config as usual. `/permissions reload` clears the session toggle for future launches.
+
 ### Target-aware deletion
 
 The default recursive `rm` patterns are now `ask`, with an additional guard for `rm` and `rmdir`:
@@ -222,7 +224,7 @@ Run policy tests with `node --experimental-strip-types --test deletion-guard.tes
 
 ## Detached subagents that need to write
 
-Keep `nonInteractive: "deny"` and the normal `write`/`edit` prompts. In `~/.pi/agent/extensions/pi-permission/config.json`, opt in a dedicated worktree:
+If you want workers to write without enabling broader YOLO approval, keep `nonInteractive: "deny"` and the normal `write`/`edit` prompts. In `~/.pi/agent/extensions/pi-permission/config.json`, opt in a dedicated worktree:
 
 ```jsonc
 {

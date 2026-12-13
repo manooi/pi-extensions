@@ -145,7 +145,6 @@ let dangerousRes: RegExp[] | undefined;
 
 const sessionApprovals = new Map<string, Policy>();
 const persistentApprovals = new Map<string, Policy>();
-let yoloOverride: boolean | null = null;
 const recentDecisions: { time: string; key: string; policy: string; note: string }[] = [];
 
 // ---------------------------------------------------------------------------
@@ -376,12 +375,14 @@ function isWithin(child: string, parent: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
+function detachedSubagentParent(): string | undefined {
+  // A subprocess started inside a worker inherits its markers, but not its PID.
+  if (process.env.PI_SUBAGENT_CHILD !== "1" || process.env.PI_SUBAGENT_RUNNER_PID !== String(process.pid)) return;
+  return process.env.PI_SUBAGENT_PARENT_SESSION || undefined;
+}
+
 function subagentWriteTarget(cwd: string, raw: string): string | undefined {
-  // Foreground children share the parent process. Check the detached runner's
-  // PID as well as its markers so a Pi process it spawns doesn't inherit this rule.
-  if (process.env.PI_SUBAGENT_CHILD !== "1" ||
-      process.env.PI_SUBAGENT_RUNNER_PID !== String(process.pid) ||
-      !process.env.PI_SUBAGENT_PARENT_SESSION) return;
+  if (!detachedSubagentParent()) return;
 
   const root = path.resolve(cwd);
   if (root === path.parse(root).root || !cfg!.subagentWriteWorkspaces.some(entry => {
@@ -671,13 +672,21 @@ function bashChainKey(command: string, cwd: string, units: string[]): string | u
   return units.length > 1 ? `bash-chain:${JSON.stringify([cwd, command])}` : undefined;
 }
 
-function isYolo(): boolean {
-  return yoloOverride ?? cfg?.yoloMode ?? false;
+function yoloLaunchKey(sessionId: unknown): string | undefined {
+  if (typeof sessionId !== "string" || !sessionId || sessionId.length > 128) return;
+  return `PI_PERMISSION_SUBAGENT_YOLO_${Buffer.from(sessionId).toString("hex").toUpperCase()}`;
+}
+
+function inheritedYoloOverride(): boolean | undefined {
+  const key = yoloLaunchKey(detachedSubagentParent());
+  const value = key && process.env[key];
+  if (value === "on") return true;
+  if (value === "off") return false;
 }
 
 async function authorize(
   ctx: any,
-  opts: { policy: Policy; key: string; detail: string; title: string; requireConfirmation?: boolean; scopedWrite?: () => string | undefined },
+  opts: { policy: Policy; key: string; detail: string; title: string; yolo: boolean; requireConfirmation?: boolean; scopedWrite?: () => string | undefined },
 ): Promise<{ allow: boolean; reason?: string }> {
   const saved = lookupApproval(opts.key);
   if (saved === "deny") return { allow: false, reason: "Denied by a saved decision" };
@@ -689,7 +698,7 @@ async function authorize(
   if (opts.policy === "allow") return { allow: true };
 
   // "ask"
-  if (isYolo() && !opts.requireConfirmation) {
+  if (opts.yolo && !opts.requireConfirmation) {
     logDecision(opts.key, "allow", "yolo");
     return { allow: true };
   }
@@ -734,6 +743,25 @@ export default function (pi: ExtensionAPI) {
   loadDecisions();
   ensureConfig();
 
+  // pi-subagents snapshots the host environment when it spawns a runner and
+  // identifies the launch owner separately. Key the override by that session.
+  const inheritedYolo = inheritedYoloOverride();
+  let yoloOverride: boolean | undefined;
+  let publishedYoloKey: string | undefined;
+  const isYolo = () => yoloOverride ?? inheritedYolo ?? cfg?.yoloMode ?? false;
+  const clearYoloLaunchOverride = () => {
+    if (publishedYoloKey) delete process.env[publishedYoloKey];
+    publishedYoloKey = undefined;
+  };
+  const publishYoloLaunchOverride = (ctx: any) => {
+    clearYoloLaunchOverride();
+    const key = yoloLaunchKey(ctx.sessionManager?.getSessionId());
+    if (!key || yoloOverride === undefined) return;
+    process.env[key] = yoloOverride ? "on" : "off";
+    publishedYoloKey = key;
+  };
+  pi.on("session_shutdown", clearYoloLaunchOverride);
+
   pi.on("tool_call", async (event: any, ctx: any) => {
     try {
       ensureConfig();
@@ -769,6 +797,7 @@ export default function (pi: ExtensionAPI) {
         : undefined;
       const res = await authorize(ctx, {
         scopedWrite,
+        yolo: isYolo(),
         policy: winner.policy,
         key: winner.key,
         detail: winner.detail,
@@ -798,6 +827,7 @@ export default function (pi: ExtensionAPI) {
       });
       const winner = decideRequest(decisions, bashChainKey(command, cwd, units));
       const res = await authorize(ctx, {
+        yolo: isYolo(),
         policy: winner.policy,
         key: winner.key,
         detail: winner.detail,
@@ -861,10 +891,12 @@ export default function (pi: ExtensionAPI) {
           say("Usage: /permissions yolo [on|off]");
           return;
         }
+        publishYoloLaunchOverride(ctx);
         syncStatus();
         say(`🔐 YOLO mode ${isYolo() ? "ON — auto-approving 'ask' (hard denies still block)" : "off — prompting for 'ask'"}`);
       } else if (arg === "reload") {
-        yoloOverride = null;
+        yoloOverride = undefined;
+        clearYoloLaunchOverride();
         cfg = loadConfig();
         try {
           cfgMtime = fs.statSync(CONFIG_PATH).mtimeMs;
@@ -899,6 +931,10 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("session_start", (_event: any, ctx: any) => {
+    // A new binding (including a resumed session) starts without a local toggle.
+    // Discard a stale launch key copied from an older process with this session ID.
+    const key = yoloLaunchKey(ctx.sessionManager?.getSessionId());
+    if (key && key !== publishedYoloKey) delete process.env[key];
     if (ctx.hasUI) {
       try {
         ctx.ui.setStatus("pi-permission", isYolo() ? "🔐 yolo" : "");
