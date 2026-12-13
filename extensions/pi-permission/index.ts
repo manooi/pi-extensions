@@ -25,6 +25,7 @@ interface Config {
   version: number;
   defaultPolicy: Policy;
   nonInteractive: Policy;
+  subagentWriteWorkspaces: string[];
   logDecisions: boolean;
   yoloMode: boolean;
   tools: Record<string, Policy>;
@@ -68,6 +69,7 @@ const DEFAULT_CONFIG: Config = {
   version: 1,
   defaultPolicy: "allow",
   nonInteractive: "deny",
+  subagentWriteWorkspaces: [],
   logDecisions: true,
   yoloMode: false,
   tools: { bash: "allow", write: "ask", edit: "ask", append: "ask" },
@@ -198,6 +200,9 @@ function mergeConfig(user: any): Config {
   if (!user || typeof user !== "object") return base;
   if (typeof user.defaultPolicy === "string") base.defaultPolicy = asPolicy(user.defaultPolicy, base.defaultPolicy);
   if (typeof user.nonInteractive === "string") base.nonInteractive = asPolicy(user.nonInteractive, base.nonInteractive);
+  if (Array.isArray(user.subagentWriteWorkspaces)) {
+    base.subagentWriteWorkspaces = user.subagentWriteWorkspaces.filter((v: unknown) => typeof v === "string");
+  }
   if (typeof user.logDecisions === "boolean") base.logDecisions = user.logDecisions;
   if (typeof user.yoloMode === "boolean") base.yoloMode = user.yoloMode;
   if (typeof user.externalDirectory === "string") base.externalDirectory = asPolicy(user.externalDirectory, base.externalDirectory);
@@ -239,6 +244,9 @@ function ensureConfig(): Config {
       cfg = structuredClone(DEFAULT_CONFIG);
       dangerousRes = cfg.dangerousCommands.map((r) => new RegExp(r, "i"));
     }
+    // Don't retain a headless write grant if its config disappears.
+    cfg.subagentWriteWorkspaces = [];
+    cfgMtime = -1;
   }
   return cfg;
 }
@@ -366,6 +374,47 @@ function canonicalize(p: string): string {
 function isWithin(child: string, parent: string): boolean {
   const rel = path.relative(parent, child);
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+function subagentWriteTarget(cwd: string, raw: string): string | undefined {
+  // Foreground children share the parent process. Check the detached runner's
+  // PID as well as its markers so a Pi process it spawns doesn't inherit this rule.
+  if (process.env.PI_SUBAGENT_CHILD !== "1" ||
+      process.env.PI_SUBAGENT_RUNNER_PID !== String(process.pid) ||
+      !process.env.PI_SUBAGENT_PARENT_SESSION) return;
+
+  const root = path.resolve(cwd);
+  if (root === path.parse(root).root || !cfg!.subagentWriteWorkspaces.some(entry => {
+    const expanded = entry.replace(/^~(?=\/)/, os.homedir());
+    return path.isAbsolute(expanded) && path.resolve(expanded) === root;
+  })) return;
+
+  // Only approve plain paths whose interpretation agrees with the built-in tools.
+  if (!raw || raw !== raw.trim() || /^(?:@|~|file:\/\/)|[\x00-\x1f\u00a0\u2000-\u200a\u202f\u205f\u3000]/i.test(raw)) return;
+  if (process.platform === "win32" && /^\/(?:mnt\/|cygdrive\/)?[a-z](?:\/|$)/i.test(raw)) return;
+  const target = path.resolve(root, raw);
+  const relative = path.relative(root, target);
+  if (!relative || !isWithin(target, root)) return;
+  const parts = relative.split(path.sep);
+  if (process.platform === "win32" && parts.some(part => /:|[. ]$/.test(part))) return;
+
+  try {
+    const workspace = fs.lstatSync(root);
+    if (!workspace.isDirectory()) return; // Includes symlinked workspace roots.
+    let current = fs.realpathSync.native(root);
+    for (const [index, part] of parts.entries()) {
+      current = path.join(current, part);
+      const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+      if (!stat) break; // New file or parent directory, below checked ancestors.
+      if (stat.dev !== workspace.dev) return;
+      if (index < parts.length - 1 ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1) return;
+      // Don't grant aliases (e.g. .ENV for an existing .env on macOS).
+      if (fs.realpathSync.native(current) !== current) return;
+    }
+    return target;
+  } catch {
+    return; // Ambiguous or inaccessible paths still need ordinary approval.
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -628,7 +677,7 @@ function isYolo(): boolean {
 
 async function authorize(
   ctx: any,
-  opts: { policy: Policy; key: string; detail: string; title: string; requireConfirmation?: boolean },
+  opts: { policy: Policy; key: string; detail: string; title: string; requireConfirmation?: boolean; scopedWrite?: () => string | undefined },
 ): Promise<{ allow: boolean; reason?: string }> {
   const saved = lookupApproval(opts.key);
   if (saved === "deny") return { allow: false, reason: "Denied by a saved decision" };
@@ -646,6 +695,11 @@ async function authorize(
   }
 
   if (!ctx.hasUI) {
+    const target = !opts.requireConfirmation && opts.scopedWrite?.();
+    if (target) {
+      logDecision(opts.key, "allow", `subagent workspace write: ${target}`);
+      return { allow: true };
+    }
     if (cfg!.nonInteractive === "allow" && !opts.requireConfirmation) return { allow: true };
     logDecision(opts.key, "deny", `no UI; ${opts.detail}`);
     return { allow: false, reason: `Blocked (no UI to confirm): ${opts.detail}` };
@@ -694,7 +748,8 @@ export default function (pi: ExtensionAPI) {
         detail: `tool "${toolName}"`,
         key: `tool:${toolName}`,
       });
-      for (const p of extractToolPaths(toolName, input)) {
+      const toolPaths = extractToolPaths(toolName, input);
+      for (const p of toolPaths) {
         const d = evaluatePath(p.value, p.direction, cwd);
         if (d) decisions.push(d);
       }
@@ -708,7 +763,12 @@ export default function (pi: ExtensionAPI) {
 
       const winner = decideRequest(decisions, compoundKey);
       const title = buildTitle(toolName, winner, input);
+      const scopedWrite = winner.source === "tool" && (toolName === "write" || toolName === "edit") &&
+        toolPaths.length === 1 && typeof input.path === "string" && typeof ctx.cwd === "string"
+        ? () => subagentWriteTarget(ctx.cwd, input.path)
+        : undefined;
       const res = await authorize(ctx, {
+        scopedWrite,
         policy: winner.policy,
         key: winner.key,
         detail: winner.detail,
@@ -786,6 +846,7 @@ export default function (pi: ExtensionAPI) {
           `config: ${CONFIG_PATH}`,
           `yolo mode: ${isYolo() ? "ON" : "off"}`,
           `tools: ${Object.keys(cfg!.tools).length} rules · bash: ${Object.keys(cfg!.bash).length} patterns · pathDeny: ${cfg!.pathDeny.length} · dangerous: ${cfg!.dangerousCommands.length}`,
+          `subagent write workspaces: ${cfg!.subagentWriteWorkspaces.length}`,
           `session approvals: ${sessionApprovals.size} · persistent: ${persistentApprovals.size}`,
           "recent decisions:",
           ...recentDecisions.slice(-5).map((d) => `  ${d.policy.padEnd(5)} ${d.key}  ${d.note}`),

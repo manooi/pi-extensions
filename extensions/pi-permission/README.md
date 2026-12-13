@@ -86,7 +86,9 @@ flowchart TD
     J -->|none| K{yolo on?}
     K -->|yes| Y
     K -->|no| L{UI available?}
-    L -->|no| M{nonInteractive}
+    L -->|no| P{scoped subagent write?}
+    P -->|yes| Y
+    P -->|no| M{nonInteractive}
     M -->|allow| Y
     M -->|deny| X
     L -->|yes| N[prompt: Allow once / session / always<br/>Deny once / session / always]
@@ -132,7 +134,7 @@ sequenceDiagram
         alt saved or yolo
             Ext-->>Pi: allow (logged as saved / yolo)
         else no UI
-            Ext-->>Pi: nonInteractive policy (default: deny)
+            Ext-->>Pi: scoped subagent write check, then nonInteractive (default: deny)
         else
             Ext->>User: prompt (6 options)
             User-->>Ext: choice
@@ -200,7 +202,8 @@ Run policy tests with `node --experimental-strip-types --test deletion-guard.tes
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `defaultPolicy` | `allow`\|`ask`\|`deny` | `allow` | Fallback for tools with no rule |
-| `nonInteractive` | `allow`\|`ask`\|`deny` | `deny` | What `ask` becomes when no UI exists |
+| `nonInteractive` | `allow`\|`ask`\|`deny` | `deny` | What `ask` becomes when no UI or narrower approval exists |
+| `subagentWriteWorkspaces` | `string[]` | `[]` | Exact working directories where detached `pi-subagents` workers can use `write` and `edit` without a prompt |
 | `logDecisions` | `boolean` | `true` | Append audit entries to `decisions.log` |
 | `yoloMode` | `boolean` | `false` | Auto-approve `ask` (denies still block) |
 | `tools` | `{ name: policy }` | `bash: allow, write/edit/append: ask` | Per-tool policy (bash gating lives in `bash` patterns) |
@@ -214,6 +217,24 @@ Run policy tests with `node --experimental-strip-types --test deletion-guard.tes
 **Path globs:** `*` matches within a segment, `**` crosses `/`, `~` expands to home. Matched against both the literal and symlink-resolved path.
 
 **Bash globs:** `*` matches any characters (including spaces). Order matters — later rules override earlier ones.
+
+---
+
+## Detached subagents that need to write
+
+Keep `nonInteractive: "deny"` and the normal `write`/`edit` prompts. In `~/.pi/agent/extensions/pi-permission/config.json`, opt in a dedicated worktree:
+
+```jsonc
+{
+  "subagentWriteWorkspaces": ["~/worktrees/my-project-worker"]
+}
+```
+
+Launch a trusted native `pi-subagents` worker in the background (`async: true`) with that directory as its `cwd`. Use a stable worktree you created ahead of time, or list the actual worktree path; a parent directory is not a wildcard. Entries must be absolute or start with `~/`, and must match the worker's exact `cwd`. The worker must load `pi-permission` (normally inherited by background children unless extension discovery is restricted). Other child permission gates still apply.
+
+Only a tool-level `ask` for `write` or `edit` targeting a file strictly inside that workspace can be auto-approved. Hard denials, saved denials, and independent path approvals still apply. Symlinks below the workspace, hard-linked files, and ambiguous paths are not eligible. Approvals are logged as `subagent workspace write`. This does not change the interactive parent's prompts, grant Bash approval, or apply to foreground children or ordinary `pi -p` sessions.
+
+This is a tool policy, not an OS sandbox or a per-agent identity check: it applies to any compatible detached worker using a listed directory. Use it only for trusted workers in dedicated worktrees.
 
 ---
 
@@ -234,7 +255,7 @@ Run policy tests with `node --experimental-strip-types --test deletion-guard.tes
 - **Fail closed.** Any internal error blocks the call rather than letting it pass ungated. No silent bypass.
 - **Self-guarding.** Editing `config.json` itself prompts (it is an `edit`). An agent must not be able to rewrite its own guardrails silently.
 - **Bash parsing is a tokenizer, not tree-sitter.** It handles quotes/escapes/chains but can be fooled by exotic shell syntax (e.g. `$(...)` obfuscation). The dangerous-regex net is the backstop. A full AST parser is the main thing the reference package has that this one deliberately trades away for size.
-- **Tool gate is per-name, not per-path.** Today there is no "allow `edit` only for file X" rule — a tool is `ask` everywhere or nowhere (YOLO is the escape hatch). Adding per-tool path patterns is a possible next step.
+- **Tool gate is per-name, not per-path.** General per-tool path patterns are not supported. `subagentWriteWorkspaces` is a narrow exception for headless detached workers, not a general-purpose allowlist.
 - **"Session" = until reload.** Session approvals are module-level state, not keyed to Pi's session manager. Simple and predictable, but they survive a session switch within one process.
 - **No persistence of "always" decisions into `config.json`.** Persisted choices live in `decisions.json` to keep your hand-edited policy separate from the machine's accumulated rulings (`/permissions reset` clears them).
 
