@@ -19,6 +19,14 @@ built-in compaction stays on as the safety net.
 
 ## Usage
 
+Set it once in `~/.pi/agent/settings.json`; every pi session (interactive and `-p`) then uses it:
+
+```json
+{ "compactPct": 45 }
+```
+
+Or per run with a flag, which wins over the setting:
+
 ```bash
 pi -e extensions/pi-compact-pct/index.ts --compact-pct 40
 pi -p --session-id orch -e extensions/pi-compact-pct/index.ts --compact-pct 20 "..."
@@ -26,7 +34,7 @@ pi -p --session-id orch -e extensions/pi-compact-pct/index.ts --compact-pct 20 "
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--compact-pct <n>` | off | Compact when context is above n% of the window (1–95). Without it the extension does nothing, so installing the package changes no session. |
+| `--compact-pct <n>` | `compactPct` setting, else off | Compact when context is above n% of the window (1–95). With neither set the extension does nothing. |
 | `--compact-instructions "<text>"` | none | Extra focus for the summary (same as `/compact <text>`). |
 
 It reports on stderr in `-p` mode (`[compact-pct] compacted at 62% of 272K (limit 50%)`)
@@ -41,6 +49,8 @@ and as a notification in the UI.
 
 ## Limits
 
+- Use the global `~/.pi/agent/settings.json`: a project `.pi/settings.json` is skipped in `-p` mode unless the project is trusted.
+- Load it once: from the installed package *or* with `-e`, not both (the flags would be registered twice).
 - Pi keeps the last `keepRecentTokens` (default 20000) verbatim. Below that,
   pi answers "Nothing to compact" and this extension logs a skip. A % that
   works out below ~20K tokens does nothing.

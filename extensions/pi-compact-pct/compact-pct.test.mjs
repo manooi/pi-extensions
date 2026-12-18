@@ -3,12 +3,13 @@ import test from "node:test";
 import compactPctExtension, { parsePct, shouldCompact } from "./index.ts";
 
 // Fake pi: records handlers and flags; `flags` supplies getFlag values.
-function instance(flags = {}) {
+function instance(flags = {}, settings = {}) {
   const handlers = new Map();
   const registered = new Map();
   const pi = {
     registerFlag(name, options) { registered.set(name, options); },
     getFlag: (name) => flags[name],
+    getSettings: () => structuredClone(settings),
     on(event, handler) { handlers.set(event, handler); },
   };
   compactPctExtension(pi);
@@ -82,6 +83,35 @@ test("off when --compact-pct is not given", async () => {
   await handlers.get("agent_settled")({ aborted: false }, ctx);
   assert.equal(calls.compact.length, 0);
   assert.equal(calls.notices.length, 0);
+});
+
+test("compactPct in settings.json turns it on without the flag", async () => {
+  const err = captureStderr();
+  try {
+    const { handlers } = instance({}, { compactPct: 45 });
+    const { ctx, calls } = makeCtx({ percent: 46 });
+    await handlers.get("session_start")({}, ctx);
+    assert.equal(calls.compact.length, 1);
+    assert.match(err.lines.join(""), /limit 45%/);
+  } finally { err.restore(); }
+});
+
+test("the flag wins over the setting", async () => {
+  const { handlers } = instance({ "compact-pct": "80" }, { compactPct: 45 });
+  const { ctx, calls } = makeCtx({ percent: 60 });
+  await handlers.get("session_start")({}, ctx);
+  assert.equal(calls.compact.length, 0);
+});
+
+test("invalid setting names the setting in the error", async () => {
+  const err = captureStderr();
+  try {
+    const { handlers } = instance({}, { compactPct: "lots" });
+    const { ctx, calls } = makeCtx({ percent: 99 });
+    await handlers.get("session_start")({}, ctx);
+    assert.equal(calls.compact.length, 0);
+    assert.match(err.lines.join(""), /invalid compactPct setting "lots"/);
+  } finally { err.restore(); }
 });
 
 test("session_start does nothing below the limit or with unknown usage", async () => {

@@ -4,7 +4,7 @@ A collection of custom extensions and skills for Pi.
 
 ## Extensions
 
-- [pi-compact-pct](extensions/pi-compact-pct/README.md): compact when context passes a % of the model's window (`--compact-pct`), the same on any provider.
+- [pi-compact-pct](extensions/pi-compact-pct/README.md): compact when context passes a % of the model's window (`compactPct` in settings.json or `--compact-pct`), the same on any provider.
 - [pi-finish](extensions/pi-finish/README.md): completion and verification workflow.
 - [pi-newkeep](extensions/pi-newkeep/README.md): `/newkeep` starts a new session keeping the currently selected model and thinking level instead of reverting to the default model.
 - [pi-permission](extensions/pi-permission/README.md): tool, command, and path permission policies.

@@ -3,7 +3,8 @@
  *
  * Pi's built-in trigger is `window - reserveTokens` (fixed 16384), so a 1M
  * model compacts at ~98%. This adds an earlier, provider-independent trigger.
- * Off unless --compact-pct is given. Pi's built-in compaction stays on as the safety net.
+ * Limit: --compact-pct flag, else "compactPct" in settings.json, else off.
+ * Pi's built-in compaction stays on as the safety net.
  *
  * Hooks:
  * - session_start: awaited before the prompt runs. This is the one that works
@@ -18,10 +19,18 @@ export const MAX_PCT = 95;
 
 /** Parse --compact-pct. null = not set (extension off), undefined = invalid. */
 export function parsePct(value: unknown): number | null | undefined {
-  if (value === undefined || value === "") return null;
+  if (value === undefined || value === null || value === "") return null;
   const n = Number(value);
   if (!Number.isFinite(n) || n < MIN_PCT || n > MAX_PCT) return undefined;
   return n;
+}
+
+/** Where the limit comes from: the flag wins over settings.json. */
+export function pctSource(pi: { getFlag: (name: string) => unknown; getSettings?: () => unknown }): { raw: unknown; source: string } {
+  const flag = pi.getFlag("compact-pct");
+  if (flag !== undefined && flag !== "") return { raw: flag, source: "--compact-pct" };
+  const settings = pi.getSettings?.() as Record<string, unknown> | undefined;
+  return { raw: settings?.compactPct, source: "compactPct setting" };
 }
 
 type Usage = { tokens: number | null; contextWindow: number; percent: number | null } | undefined;
@@ -52,7 +61,7 @@ function report(ctx: Ctx, message: string, level: "info" | "error"): void {
 
 export default function compactPctExtension(pi: ExtensionAPI): void {
   pi.registerFlag("compact-pct", {
-    description: `Compact when context exceeds this % of the model's window (${MIN_PCT}-${MAX_PCT}); off when not set`,
+    description: `Compact when context exceeds this % of the model's window (${MIN_PCT}-${MAX_PCT}); overrides "compactPct" in settings.json`,
     type: "string",
   });
   pi.registerFlag("compact-instructions", {
@@ -65,10 +74,11 @@ export default function compactPctExtension(pi: ExtensionAPI): void {
   // Resolves when the compaction ends (success, failure or skip). Never rejects.
   function maybeCompact(ctx: Ctx): Promise<void> {
     if (inFlight) return Promise.resolve();
-    const pct = parsePct(pi.getFlag("compact-pct"));
+    const { raw, source } = pctSource(pi);
+    const pct = parsePct(raw);
     if (pct === null) return Promise.resolve();
     if (pct === undefined) {
-      report(ctx, `invalid --compact-pct "${pi.getFlag("compact-pct")}" (want ${MIN_PCT}-${MAX_PCT}); disabled`, "error");
+      report(ctx, `invalid ${source} "${raw}" (want ${MIN_PCT}-${MAX_PCT}); disabled`, "error");
       return Promise.resolve();
     }
     const usage = ctx.getContextUsage();
