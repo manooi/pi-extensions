@@ -6,6 +6,7 @@
   "keywords": ["pi-package"],
   "pi": {
     "extensions": [
+      "./extensions/pi-compact-pct/index.ts",
       "./extensions/pi-finish/index.ts",
       "./extensions/pi-newkeep/index.ts",
       "./extensions/pi-permission/index.ts",
