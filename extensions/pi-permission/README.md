@@ -210,11 +210,13 @@ Run policy tests with `node --experimental-strip-types --test deletion-guard.tes
 | `yoloMode` | `boolean` | `false` | Auto-approve `ask` (denies still block) |
 | `tools` | `{ name: policy }` | `bash: allow, write/edit/append: ask` | Per-tool policy (bash gating lives in `bash` patterns) |
 | `bash` | `{ pattern: policy }` | see file | Last matching pattern wins; `*` matches anything |
-| `pathDeny` | `glob[]` | secrets list | Cross-cutting deny (all tools + bash) |
+| `pathDeny` | `glob[]` | secrets list | Cross-cutting deny (all tools + bash). Prefix `!` to exempt, e.g. `!**/.env.example`. A trailing `/**` also matches the directory itself |
 | `pathAllow` | `glob[]` | `[]` | Exceptions; deny still wins |
 | `externalDirectory` | `allow`\|`ask`\|`deny` | `ask` | Writes/bash reaching outside `cwd` |
 | `externalDirectoryRead` | `allow`\|`ask`\|`deny` | `allow` | Reads reaching outside `cwd` |
 | `dangerousCommands` | `regex[]` | see file | Force at-least-`ask` even if a rule allows |
+
+Default `pathDeny`: `**/.env`, `**/.env.*` (except `.env.example`), `**/.envrc`, `**/*.pem`, `~/.ssh/**`, `~/.gnupg/**`, `~/.aws/**`, `~/.config/gcloud/**`, `~/.netrc`, `~/.npmrc`, `~/.docker/config.json`, `~/.kube/config`, and pi's `settings.json`/`trust.json`. Bash words are checked against it whether or not they contain `/` (`cat .env`, `> .env`, `ls ~/.ssh`). Variables (`$HOME/.ssh`), globs (`.e*`), substitutions, `cd` + relative paths, and content-wide commands (`grep -r`, `env`) are **not** caught — this is not a sandbox.
 
 **Path globs:** `*` matches within a segment, `**` crosses `/`, `~` expands to home. Matched against both the literal and symlink-resolved path.
 

@@ -107,10 +107,17 @@ const DEFAULT_CONFIG: Config = {
   pathDeny: [
     "**/.env",
     "**/.env.*",
+    "!**/.env.example",
     "~/.ssh/**",
     "~/.gnupg/**",
     "~/.aws/**",
     "~/.config/gcloud/**",
+    "**/.envrc",
+    "~/.netrc",
+    "~/.npmrc",
+    "~/.docker/config.json",
+    "~/.kube/config",
+    "**/*.pem",
     "~/.pi/agent/settings.json",
     "~/.pi/agent/trust.json",
   ],
@@ -300,6 +307,11 @@ function pathGlobToRegex(glob: string): RegExp {
   let re = "";
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i];
+    // A trailing "/**" also matches the directory itself (e.g. "~/.ssh").
+    if (c === "/" && glob.slice(i + 1) === "**") {
+      re += "(?:/.*)?";
+      break;
+    }
     if (c === "*") {
       if (glob[i + 1] === "*") {
         if (glob[i + 2] === "/") {
@@ -499,6 +511,19 @@ function extractBashPaths(command: string): string[] {
   return out;
 }
 
+// Words that extractBashPaths skips (no "/", e.g. ".env" or ">.env"). Only
+// checked against pathDeny so ordinary words never trigger external prompts.
+function extractBareBashWords(command: string): string[] {
+  const tokens = command.match(/[^\s"']+|"[^"]*"|'[^']*'/g) ?? [];
+  const out: string[] = [];
+  for (let t of tokens) {
+    t = t.replace(/^['"]|['"]$/g, "").replace(/^[0-9]*[<>]+&?/, "");
+    if (!t || t.startsWith("-") || t.startsWith("/") || t.startsWith("~") || t.includes("/")) continue;
+    out.push(t);
+  }
+  return out;
+}
+
 function hasWriteIndicator(command: string): boolean {
   return /(^|\s)(>>?|[0-9]>>?)\s*[^\s]/.test(command) || /\b(cp|mv|rm|touch|mkdir|install|ln|chmod|chown|dd|tee|truncate|sed\s+-i|perl\s+-[a-z]*i)\b/.test(command);
 }
@@ -534,9 +559,15 @@ function extractToolPaths(toolName: string, input: any): { value: string; direct
 function evaluatePath(raw: string, direction: Direction, cwd: string): Decision | undefined {
   const norm = normalizePath(raw, cwd);
   const canon = canonicalize(norm);
-  for (const g of cfg!.pathDeny) {
+  const matches = (g: string) => {
     const re = getPathGlob(g);
-    if (re.test(norm) || re.test(canon) || re.test(raw)) {
+    return re.test(norm) || re.test(canon) || re.test(raw);
+  };
+  // "!glob" entries exempt paths from the deny list (e.g. "!**/.env.example").
+  const exempt = cfg!.pathDeny.some(g => g.startsWith("!") && matches(g.slice(1)));
+  for (const g of exempt ? [] : cfg!.pathDeny) {
+    if (g.startsWith("!")) continue;
+    if (matches(g)) {
       return { policy: "deny", source: "path", detail: `${raw} matches deny pattern "${g}"`, key: `path:${canon}` };
     }
   }
@@ -601,6 +632,10 @@ function evaluateBash(command: string, cwd: string, units: string[]): Decision[]
     for (const p of extractBashPaths(u)) {
       const d = evaluatePath(p, direction, cwd);
       if (d) out.push(d);
+    }
+    for (const w of extractBareBashWords(u)) {
+      const d = evaluatePath(w, direction, cwd);
+      if (d?.policy === "deny") out.push(d);
     }
   }
   return out;

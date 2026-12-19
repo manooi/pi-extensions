@@ -71,8 +71,8 @@ export function checkDeletion(command: string, cwd: string, units: string[], den
     }
     if (!targets.length) uncertain = true;
     for (const target of targets) {
-      if (!target || target.startsWith("~")) { uncertain = true; continue; }
-      const lexical = path.resolve(current, target);
+      if (!target || (target.startsWith("~") && !/^~(\/|$)/.test(target))) { uncertain = true; continue; }
+      const lexical = path.resolve(current, target.replace(/^~(?=\/|$)/, os.homedir()));
       const resolved = canonical(lexical);
       const protectedPath = (p: string) => p === "/" || p === home || p === "/home" || p === "/tmp" || p === "/mnt" || p === "/media" || system.some(s => within(p, s)) || within(root, p);
       if (denied(lexical) || denied(resolved)) {
