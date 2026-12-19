@@ -156,13 +156,13 @@ Approvals are keyed by a **signature**:
 | path | `path:<canonical-path>` | `path:/home/wit/.ssh/id_rsa` |
 | external | `external:<canonical-path>` | `external:/etc/hosts` |
 
-**"Allow this session"** lives in memory (cleared on reload). **"Always allow/deny"** persists to `decisions.json`. Compound Bash approvals apply only to the exact chain and working directory; a saved denial for an individual unit still blocks the chain. A saved **allow** can never override a hard config `deny` or a one-time deletion confirmation.
+**"Allow this session"** lives in memory (cleared on reload). **"Always allow/deny"** persists to `decisions.json`. Compound Bash approvals apply only to the exact chain and working directory; a saved denial for an individual unit still blocks the chain. A saved **allow** can never override a hard config `deny` or a one-time deletion confirmation (only YOLO skips the latter).
 
 ---
 
 ## YOLO mode
 
-Auto-approves ordinary `ask` decisions so the agent runs unattended — while **preserving hard denies**. Outside-project or ambiguous deletion commands require one-time confirmation even in YOLO.
+Auto-approves every `ask` decision so the agent runs unattended — including outside-project and ambiguous deletions — while **preserving hard denies** (protected/system paths, project ancestors, sensitive-path denials).
 
 ```jsonc
 "yoloMode": false   // in config.json
@@ -188,7 +188,7 @@ The default recursive `rm` patterns are now `ask`, with an additional guard for 
 
 - Literal targets strictly inside the session working directory: prompt normally, auto-approve in YOLO. Simple `cd directory && rm ...` is supported.
 - Root `/`, system trees (including `/etc`, `/usr`, `/boot`, `/dev`, `/proc`, `/sys`, `/var`, and `/run`), the entire home directory, project root/ancestors, and top-level shared directories such as `/tmp`: hard deny. Both lexical and symlink-resolved targets are checked.
-- Outside-project targets, globs, variables, substitutions, wrappers, unsupported options, or other operations in the same command: one-time confirmation, regardless of YOLO or saved allows. No UI means blocked.
+- Outside-project targets, globs, variables, substitutions, wrappers, unsupported options, or other operations in the same command: one-time confirmation regardless of saved allows; auto-approved in YOLO. No UI (and no YOLO) means blocked.
 - Sensitive-path denials still apply, including bare targets such as `.env`.
 
 This is conservative shell inspection, **not a sandbox**. Arbitrary scripts, other deletion utilities, mount changes, and filesystem races cannot be comprehensively controlled by this guard. The project boundary is `ctx.cwd`, not an inferred Git root.

@@ -697,9 +697,9 @@ async function authorize(
   if (opts.policy === "deny") return { allow: false, reason: `Blocked by policy: ${opts.detail}` };
   if (opts.policy === "allow") return { allow: true };
 
-  // "ask"
-  if (opts.yolo && !opts.requireConfirmation) {
-    logDecision(opts.key, "allow", "yolo");
+  // "ask": YOLO also skips one-time deletion confirmations; hard denies were handled above.
+  if (opts.yolo) {
+    logDecision(opts.key, "allow", opts.requireConfirmation ? "yolo (deletion confirmation skipped)" : "yolo");
     return { allow: true };
   }
 

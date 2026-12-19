@@ -75,7 +75,8 @@ test('detached runner retains the on/off override captured at spawn without a wo
     assert.equal(enabled.write, null);
     assert.equal(enabled.bash, null);
     assert.match(enabled.denied, /deny pattern/);
-    assert.match(enabled.deletion, /no UI/);
+    assert.equal(enabled.deletion, null, 'YOLO skips ambiguous deletion confirmation');
+    assert.match(runWorker(offAtLaunch).deletion, /no UI/);
     assert.match(runWorker(offAtLaunch).write, /no UI/);
 
     config({ yoloMode: true });
